@@ -1,170 +1,122 @@
 # Redis Manager for cPanel
 
-Redis Manager is a lightweight cPanel plugin that gives every hosting account its own self-managed Redis service. Designed for shared hosting environments, it combines per-user isolation with a native cPanel experience so end users can launch or stop Redis with a single click.
+Every cPanel account gets a Redis of its own. Your customers open **Redis Manager** in cPanel, press Start and copy the details into WordPress, Laravel or their own code. Each Redis runs as that user, on a private socket that nobody else on the server can open.
 
----
+## What you need
 
-## Highlights
+- cPanel & WHM with the Jupiter theme. Tested on version 140 with AlmaLinux 10
+- Root access over SSH
+- **Redis or Valkey, installed on the server first.** The plugin starts it for your users but does not install it
+- The cron feature for your users, which starts Redis again after a reboot
+- Outgoing HTTPS to `github.com` for updates
 
-- **Per-Account Instances** – Each cPanel user runs an isolated `redis-server` with a randomized password, dedicated port, and private data directory under `~/.cpanel/redis`.
-- **cPanel-Native Interface** – Built with the Jupiter theme styles. Users get status alerts, connection details, and one-touch controls that mirror the experience of first-party cPanel tools.
-- **Zero Manual Configuration** – When a user starts Redis for the first time, the plugin provisions a full `redis.conf` using sensible defaults (LRU eviction, 256 MB cap, 32 databases, etc.) and registers an automatic restart cron job.
-- **Safe Shutdown & Logging** – Actions are logged per account, with graceful fallbacks when the POSIX extension is unavailable.
+## Install
 
----
-
-## Platform Compatibility
-
-| Component          | Minimum | Tested Versions |
-|--------------------|---------|-----------------|
-| cPanel & WHM       | 120+    | 124.0.x (Jupiter theme) |
-| OS                 | AlmaLinux / Rocky / CloudLinux 8+ | AlmaLinux 8 & 9, CloudLinux 8 & 9 |
-| Redis binary       | 6.x+    | Distribution packages via `dnf` |
-
-> **Tip:** When CloudLinux CageFS is enabled, ensure the Redis binary is available inside the cage (see the installation steps below).
-
----
-
-## Repository Structure
-
-```
-redis-plugin-cpanel/
-├── plugin/
-│   ├── index.live.php      # UI controller rendered inside cPanel
-│   ├── RedisManager.php    # Server-side orchestration (start/stop/status)
-│   ├── install.sh          # Local deployment helper for root
-│   ├── install.json        # cPanel integration metadata
-│   └── redis_icon.svg      # Menu icon used by the plugin card
-├── README.md               # You are here
-└── LICENSE
-```
-
-At runtime each cPanel user receives:
-
-```
-~/.cpanel/redis/
-├── redis.conf
-├── redis.pid
-├── redis.lock
-└── dump.rdb (created when persistence is enabled)
-```
-
----
-
-## Installation
-
-### 1. Prepare the server (root)
+First install Redis itself:
 
 ```bash
-dnf install -y redis git unzip
-systemctl enable --now redis
+dnf install -y redis        # or: dnf install -y valkey
 ```
 
-Secure the default Redis service (runs on port 6379) by assigning a strong password:
+Do not start or enable that service. The plugin only needs the program. Then:
 
 ```bash
-cp /etc/redis/redis.conf /etc/redis/redis.conf.bak
-vi /etc/redis/redis.conf      # set requirepass <your_random_password>
-systemctl restart redis
+curl -fsSL https://github.com/candraoctavianr/cpanel-redis-manager-plugin/releases/latest/download/cpanel-redis-manager-plugin.tar.gz | tar -xz
+cd cpanel-redis-manager-plugin
+bash install.sh
 ```
 
-> Use your preferred editor (`vi`, `nano`, or the cPanel Terminal) to uncomment `requirepass` and replace it with a secret string. Restarting the service applies the new credential immediately.
+Redis Manager then stands under **Software** in cPanel. To offer it in some packages only, use WHM, Feature Manager.
 
-If you run CloudLinux with CageFS:
+Websites also need the `redis` extension for PHP. Install it for each PHP version in WHM, EasyApache 4.
+
+## Turn off the shared Redis on port 6379
+
+A normal Redis service listens on port 6379 for the whole server, and often has no password. Every user on the server can then read and empty the cache of the others. With this plugin nobody needs that service, so turn it off and mask it, so that nothing starts it again:
 
 ```bash
-cagefsctl --addrpm redis
-cagefsctl --force-update
+redis-manager-plugin mask
 ```
 
-### 2. Deploy the plugin (root)
+This is the same as `systemctl disable --now redis` followed by `systemctl mask redis`, also for Valkey. The installer asks about it when the service is not masked yet. First check that none of your own software uses port 6379.
+
+## Socket or port
+
+| | Socket | Port with a password |
+| --- | --- | --- |
+| Default | Yes | No |
+| Who can reach it | Only the account itself, by file permissions | Every user on the server, who then needs the password |
+| Network | Nothing listens | `127.0.0.1` on a random free port |
+| Use it for | WordPress, Laravel, PHP and most clients | Apps that cannot use a socket |
+
+The socket is `~/.cpanel/redis/redis.sock`. Users can switch in cPanel. Switching restarts Redis and empties the cache.
+
+## Settings for the server
+
+As root:
 
 ```bash
-cd /usr/local/src
-git clone https://github.com/candraoctavianr/redis-cpanel-plugin.git
-cd redis-cpanel-plugin
-sudo sh plugin/install.sh
+redis-manager-plugin status
+redis-manager-plugin memory 512        # most memory a user can choose, in MB
+redis-manager-plugin memory 512 64     # and what new users start with
+redis-manager-plugin mask
 ```
 
-The installer copies the repository contents into `/usr/local/cpanel/base/frontend/jupiter/redis_plugin`, registers the plugin with `install_plugin`, and fixes permissions.
+Each Redis that runs can use its full limit, so keep the number of users in mind. A user who edits `redis.conf` by hand can go past the limit. Use CloudLinux LVE or cgroups when you need a hard one.
 
-### 3. Verify in WHM / cPanel
+It is a cache: nothing is written to disk, and when the memory is full the least used items go first. A restart empties it.
 
-1. Log into a cPanel account.
-2. In the **Software** section, open **Redis Manager**.
-3. Press **Start Redis** and wait for the status to turn green.
+## Updates
 
-The first launch may take a few seconds while the configuration and data directory are created.
-
----
-
-## What the Plugin Configures
-
-Each user’s `redis.conf` is generated from this template (key directives shown):
-
-```
-bind 127.0.0.1
-protected-mode yes
-port <random_free_port>
-requirepass <random_hex_secret>
-dir /home/<cpuser>/.cpanel/redis/
-pidfile /home/<cpuser>/.cpanel/redis/redis.pid
-maxmemory 256mb
-maxmemory-policy allkeys-lfu
-databases 32
-... (see RedisManager.php for the complete list)
-```
-
-The plugin also writes a user cron entry that restarts Redis with `flock` protection if the daemon stops or the server reboots.
-
----
-
-## Using Redis Manager
-
-| Action | Result |
-|--------|--------|
-| **Start Redis** | Generates configuration (if absent), launches `redis-server`, and schedules the auto-restart cron job. |
-| **Stop Redis** | Gracefully terminates the per-user process, removes the cron entry, and clears the PID file. |
-| **Status panel** | Displays port, password, max memory, database count, and eviction policy. Contextual alerts guide the user when Redis is stopped. |
-
-Connection details are scoped to the cPanel account; use them directly in application `.env` files or cache configurations.
-
----
-
-## Uninstall
+Once a day the server looks for a new stable release here. Pre-releases are left out. The download is compared with its checksum, and when an update fails the version before it is put back. Redis of your users keeps running.
 
 ```bash
-/usr/local/cpanel/scripts/uninstall_plugin /usr/local/cpanel/base/frontend/jupiter/redis_plugin --theme jupiter
-rm -rf /usr/local/cpanel/base/frontend/jupiter/redis_plugin
+redis-manager-plugin update --check     # only look
+redis-manager-plugin update             # update now
+redis-manager-plugin auto-update off    # update by hand from now on
 ```
 
-Optionally remove `~/.cpanel/redis` directories from user accounts if you want to reclaim storage after uninstalling.
+The log is `/var/log/redis-manager-plugin.log`. An update runs as root, as every cPanel plugin does. Switch automatic updates off if you want to read each release first.
 
----
+### From version 1
 
-## Troubleshooting
+Run the installer over it. A Redis that already runs keeps its port and password, so websites keep working. Users can move to the socket when it suits them.
 
-- **Redis fails to start** – Check `/home/<user>/.cpanel/redis/log/<user>.log` for stderr output. Ensure `redis-server` exists in the user’s PATH (CageFS users need the package exposed).
-- **Port conflicts** – The plugin selects a random free port each time it creates a configuration. If a port later becomes occupied, delete `redis.conf` to regenerate it or adjust the `port` directive manually.
-- **Insufficient memory** – Edit `~/.cpanel/redis/redis.conf` and adjust `maxmemory`, then restart Redis via the UI.
-- **Cron not firing** – Confirm `/usr/local/cpanel/scripts/install_plugin` succeeded and inspect the user’s cron list under _cPanel › Advanced › Cron Jobs_.
+## Remove
 
----
+```bash
+redis-manager-plugin uninstall
+```
 
-## Contributing
+or `bash install.sh --uninstall` from the package. This removes the page and the settings. Redis that your users started keeps running, because their websites use it. To stop those too:
 
-Contributions are welcome! Open an issue to discuss new ideas or submit a pull request with:
+```bash
+for c in /home/*/.cpanel/redis/redis.conf; do
+    u=$(stat -c %U "$c")
+    crontab -u "$u" -l | grep -v '/.cpanel/redis/redis.lock' | crontab -u "$u" -
+    pkill -u "$u" -F "${c%.conf}.pid"
+done
+```
 
-1. A clear description of the change.
-2. Tests or manual validation notes if relevant.
-3. Updates to documentation when functionality changes.
+## Where things are
 
----
+| Path | What |
+| --- | --- |
+| `/usr/local/cpanel/base/frontend/jupiter/redis/` | The page in cPanel. It runs as the user, never as root |
+| `~/.cpanel/redis/` | Settings, socket and log of one user |
+| `/etc/redis-manager-plugin.conf` | Memory limits and update setting |
+| `/etc/cron.d/redis-manager-plugin` | The daily check |
+| `/usr/local/redis-manager-plugin/` | A copy for repairs after a cPanel update |
 
-## License & Support
+## Problems
 
-Licensed under the Apache License, Version 2.0. See `LICENSE` for details.
+- **"Redis is not installed on this server"**: install Redis or Valkey first. With CageFS, also make the program available inside the cage: `cagefsctl --addrpm redis && cagefsctl --force-update`.
+- **"Redis did not start"**: look in `~/.cpanel/redis/redis.log`. A full disk quota is the usual cause.
+- **A website cannot connect**: check that its PHP version has the `redis` extension, and that the website runs as the same cPanel user.
+- **The page is missing in cPanel**: turn the feature on in WHM, Feature Manager, or run `redis-manager-plugin update`, which also puts missing files back.
 
-Need help? Open an issue on the GitHub repository. Please include cPanel, OS, and Redis versions along with any relevant logs to speed up triage.
+Found something else? [Open an issue](https://github.com/candraoctavianr/cpanel-redis-manager-plugin/issues). Never post a password. Report a security problem privately at [candraoctavianr.com](https://candraoctavianr.com).
 
-> Deploy thoughtfully. Always validate in staging before rolling Redis Manager into production environments.
+## License
+
+[Apache License 2.0](LICENSE). Redis is a trademark of Redis Ltd. cPanel and WHM are trademarks of WebPros International. This plugin is not made or endorsed by them.

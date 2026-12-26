@@ -7,6 +7,6 @@
     "featuremanager": true,
     "type": "link",
     "uri": "redis/index.live.php",
-    "name": "Redis"
+    "name": "Redis Manager"
   }
 ]

@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Settings and updates of Redis Manager for cPanel. For root on the server only.
+set -euo pipefail
+
+REPO=candraoctavianr/cpanel-redis-manager-plugin
+NAME=cpanel-redis-manager-plugin
+HOME_DIR=/usr/local/redis-manager-plugin
+CONFIG=/etc/redis-manager-plugin.conf
+CP=/usr/local/cpanel
+
+stop() { echo "Error: $*" >&2; exit 1; }
+help() {
+    cat <<'H'
+redis-manager-plugin status               version, Redis and settings
+redis-manager-plugin memory MAX [START]   most memory a user can choose, and what new ones start with, in MB
+redis-manager-plugin mask                 stop the shared Redis on port 6379 and keep it off
+redis-manager-plugin update               install the newest stable release
+redis-manager-plugin update --check       only look
+redis-manager-plugin auto-update on|off
+redis-manager-plugin uninstall
+H
+}
+get() { sed -n "s/^$1=//p" "$CONFIG" 2>/dev/null | head -1; }
+put() { # name value ...
+    local new
+    new="$(umask 077; mktemp "$CONFIG.XXXXXX")"
+    cat "$CONFIG" > "$new"
+    while [ $# -gt 0 ]; do
+        grep -v "^$1=" "$new" > "$new.2" || true
+        printf '%s=%s\n' "$1" "$2" >> "$new.2"
+        cat "$new.2" > "$new"
+        rm -f "$new.2"
+        shift 2
+    done
+    chmod 0644 "$new"
+    mv -f "$new" "$CONFIG"
+}
+version() { head -1 "$HOME_DIR/VERSION" 2>/dev/null || echo 0; }
+
+newest() { # the newest release that is not marked as a pre-release
+    local url
+    url="$(curl -fsS -m 20 -o /dev/null -w '%{redirect_url}' "https://github.com/$REPO/releases/latest")" || return 1
+    [[ "$url" =~ /releases/tag/v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
+    echo "${BASH_REMATCH[1]}"
+}
+healthy() { [ -f "$CP/base/frontend/jupiter/redis/index.live.php" ] && [ -f "$CP/base/frontend/jupiter/redis/RedisService.php" ] && [ -f "$CP/base/frontend/jupiter/dynamicui/dynamicui_redis.conf" ]; }
+update() {
+    local have want file cron=
+    [ "${1:-}" != --cron ] || cron=1
+    exec 9> /run/redis-manager-plugin.lock
+    flock -n 9 || stop "an update is already running"
+    [ -z "$cron" ] || date '+%F %T'
+    # A cPanel update can take files away. The copy kept on this server puts them back.
+    if ! healthy; then echo "Some files were missing and are put back."; bash "$HOME_DIR/install.sh" --update; fi
+    if [ -n "$cron" ] && [ "$(get auto_update)" = off ]; then echo "Automatic updates are off."; return; fi
+    have="$(version)"
+    want="$(newest)" || stop "GitHub did not answer, or there is no stable release"
+    if [ "$have" = "$want" ] || [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | tail -1)" = "$have" ]; then echo "Version $have is the newest."; return; fi
+    echo "Version $want is available, this server has $have."
+    [ "${1:-}" != --check ] || return 0
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    file="$NAME-$want.tar.gz"
+    curl -fsSL -m 120 -o "$work/$file" "https://github.com/$REPO/releases/download/v$want/$file" || stop "the download failed"
+    curl -fsSL -m 60 -o "$work/$file.sha256" "https://github.com/$REPO/releases/download/v$want/$file.sha256" || stop "the download failed"
+    (cd "$work" && sha256sum --status -c "$file.sha256") || stop "the download is damaged, nothing was changed"
+    tar -xzf "$work/$file" -C "$work" --no-same-owner
+    [ "$(head -1 "$work/$NAME/VERSION")" = "$want" ] || stop "the package holds another version, nothing was changed"
+    if ! bash "$work/$NAME/install.sh" --update; then
+        echo "The update failed. Version $have is put back."
+        bash "$HOME_DIR/install.sh" --update
+        exit 1
+    fi
+}
+binary() {
+    local p
+    for p in /usr/bin/redis-server /usr/local/bin/redis-server /usr/bin/valkey-server /usr/local/bin/valkey-server /opt/cpanel/ea-redis*/root/usr/bin/redis-server; do
+        [ ! -x "$p" ] || { echo "$p"; return; }
+    done
+    return 1
+}
+shared() { # services of the operating system that are not masked
+    local s
+    for s in redis redis-server valkey ea-redis62; do
+        if [ "$(systemctl show -p LoadState --value "$s.service" 2>/dev/null)" = loaded ]; then echo "$s"; fi
+    done
+}
+mask() {
+    local list s
+    list="$(shared)"
+    [ -n "$list" ] || { echo "There is no shared Redis service to turn off."; return; }
+    for s in $list; do systemctl disable --now "$s.service" >/dev/null 2>&1 || true; systemctl mask "$s.service" >/dev/null 2>&1 || stop "$s could not be masked"; echo "$s is stopped and masked."; done
+    echo "Turn it back on with: systemctl unmask --now NAME"
+}
+status() {
+    local b
+    echo "Version       $(version)"
+    if b="$(binary)"; then echo "Redis         $("$b" --version | grep -oE 'v=[0-9.]+' | cut -c3-) ($b)"; else echo "Redis         not installed"; fi
+    echo "Shared Redis  $(list="$(shared | tr '\n' ' ')"; [ -z "$list" ] && echo "off" || echo "not masked: ${list% }")"
+    echo "Memory        new users $(get default_memory) MB, at most $(get max_memory) MB"
+    echo "Auto-update   $([ "$(get auto_update)" = off ] && echo off || echo "on, once a day")"
+}
+
+[ "$(id -u)" = 0 ] || stop "run this as root"
+case "${1:-help}" in
+    status) status ;;
+    memory)
+        max="${2:-}" start="${3:-}"
+        [[ "$max" =~ ^(32|64|128|256|512|1024|2048)$ ]] || stop "choose 32, 64, 128, 256, 512, 1024 or 2048"
+        [ -n "$start" ] || start="$(get default_memory)"
+        [[ "$start" =~ ^(32|64|128|256|512|1024|2048)$ ]] || stop "choose 32, 64, 128, 256, 512, 1024 or 2048"
+        [ "$start" -le "$max" ] || start="$max"
+        put max_memory "$max" default_memory "$start"
+        echo "New users start with $start MB and can choose up to $max MB. Running ones stay as they are." ;;
+    mask) mask ;;
+    update) update "${2:-}" ;;
+    auto-update)
+        case "${2:-}" in on|off) put auto_update "$2"; echo "Automatic updates are $2." ;; *) stop "say on or off" ;; esac ;;
+    uninstall) exec bash "$HOME_DIR/install.sh" --uninstall ;;
+    help|-h|--help) help ;;
+    *) help; exit 1 ;;
+esac
