@@ -1,12 +1,12 @@
 [
   {
-    "id": "redis_manager",
+    "id": "redis",
     "group_id": "software",
-  "icon": "redis_icon.svg",
+    "icon": "redis_icon.svg",
     "order": "1",
     "featuremanager": true,
     "type": "link",
-    "uri": "redis_plugin/index.live.php",
-    "name": "Redis Manager"
+    "uri": "redis/index.live.php",
+    "name": "Redis"
   }
 ]

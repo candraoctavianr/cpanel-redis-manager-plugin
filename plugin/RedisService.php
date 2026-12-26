@@ -1,6 +1,6 @@
 <?php
 
-class RedisManager
+class RedisService
 {
     private $cpanel;
     private $configDir;
@@ -21,13 +21,19 @@ class RedisManager
         $this->userdetails = $userData;
         $this->username = $userData['main_domain']['user'];
         $this->homeDir = $userData['main_domain']['homedir'];
-        $this->configDir = "{$this->homeDir}/.cpanel/redis";
-        $this->configFile = "{$this->configDir}/redis.conf";
-        $this->logDir = "{$this->configDir}/log";
-        $this->logFile = "{$this->logDir}/{$this->username}.log";
+        $this->configDir = $this->homeDir . '/.cpanel/redis';
+        $legacyDir = $this->homeDir . '/redis';
+
+        if (!is_dir($this->configDir) && is_dir($legacyDir)) {
+            $this->migrateLegacyDirectory($legacyDir, $this->configDir);
+        }
+
+        $this->configFile = $this->configDir . '/redis.conf';
+        $this->logDir = $this->configDir . '/log';
+        $this->logFile = $this->logDir . '/' . $this->username . '.log';
         $this->userRedisDir = $this->configDir;
-        $this->pidFile = "{$this->configDir}/redis.pid";
-        $this->redisServer = trim(shell_exec("which redis-server"));
+        $this->pidFile = $this->configDir . '/redis.pid';
+        $this->redisServer = $this->locateRedisBinary();
     }
 
     /**
@@ -82,17 +88,11 @@ class RedisManager
 
     private function createRedisConfig()
     {
+        $this->ensureDirectories();
+
         if (!file_exists($this->configFile)) {
             $this->log("CREATING NEW REDIS CONFIG FOR {$this->username}");
             $password = bin2hex(random_bytes(8));
-
-            if (!file_exists($this->configDir)) {
-                mkdir($this->configDir, 0755, true);
-            }
-            if (!file_exists($this->userRedisDir)) {
-                mkdir($this->userRedisDir, 0755, true);
-            }
-
             $port = $this->findAvailablePort();
             $dirPath = rtrim($this->userRedisDir, '/') . '/';
 
@@ -164,6 +164,8 @@ class RedisManager
             @chown($this->configDir, $this->username);
             @chown($this->configFile, $this->username);
             @chown($this->userRedisDir, $this->username);
+        } else {
+            $this->updateConfigPaths();
         }
     }
 
@@ -280,5 +282,166 @@ class RedisManager
             }
         }
         $this->log("REMOVED CRON JOB FOR REDIS");
+    }
+
+    public function getConfigDirectory()
+    {
+        return $this->configDir;
+    }
+
+    public function getConfigFile()
+    {
+        return $this->configFile;
+    }
+
+    public function getLogDirectory()
+    {
+        return $this->logDir;
+    }
+
+    public function getLogFile()
+    {
+        return $this->logFile;
+    }
+
+    public function getPidFile()
+    {
+        return $this->pidFile;
+    }
+
+    public function getDataDirectory()
+    {
+        return $this->userRedisDir;
+    }
+
+    private function ensureDirectories()
+    {
+        foreach ([$this->configDir, $this->userRedisDir, $this->logDir] as $path) {
+            if (!is_dir($path)) {
+                mkdir($path, 0755, true);
+                @chown($path, $this->username);
+            }
+        }
+
+        if (!file_exists($this->logFile)) {
+            touch($this->logFile);
+            chmod($this->logFile, 0644);
+            @chown($this->logFile, $this->username);
+        }
+    }
+
+    private function updateConfigPaths()
+    {
+        $contents = @file_get_contents($this->configFile);
+        if ($contents === false) {
+            return;
+        }
+
+        $updated = $contents;
+        $updated = $this->replaceDirective($updated, 'dir', rtrim($this->userRedisDir, '/') . '/');
+        $updated = $this->replaceDirective($updated, 'pidfile', $this->pidFile);
+
+        if ($updated !== $contents) {
+            file_put_contents($this->configFile, $updated);
+        }
+    }
+
+    private function replaceDirective($config, $directive, $value)
+    {
+        $pattern = '/^' . preg_quote($directive, '/') . '\s+.*$/m';
+        $replacement = $directive . ' ' . $value;
+
+        if (preg_match($pattern, $config)) {
+            return preg_replace($pattern, $replacement, $config);
+        }
+
+        return rtrim($config, "\n") . "\n" . $replacement . "\n";
+    }
+
+    private function locateRedisBinary()
+    {
+        $paths = [
+            trim((string) shell_exec('command -v redis-server 2>/dev/null')),
+            '/usr/bin/redis-server',
+            '/usr/local/bin/redis-server',
+            '/bin/redis-server',
+        ];
+
+        foreach ($paths as $candidate) {
+            if ($candidate !== '' && is_executable($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return '/bin/redis-server';
+    }
+
+    private function migrateLegacyDirectory($legacyDir, $targetDir)
+    {
+        if (@rename($legacyDir, $targetDir)) {
+            return;
+        }
+
+        $this->copyDirectory($legacyDir, $targetDir);
+        $this->removeDirectory($legacyDir);
+    }
+
+    private function copyDirectory($source, $destination)
+    {
+        if (!is_dir($source)) {
+            return;
+        }
+
+        if (!is_dir($destination)) {
+            mkdir($destination, 0755, true);
+        }
+
+        $items = scandir($source);
+        if ($items === false) {
+            return;
+        }
+
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+
+            $from = $source . DIRECTORY_SEPARATOR . $item;
+            $to = $destination . DIRECTORY_SEPARATOR . $item;
+
+            if (is_dir($from)) {
+                $this->copyDirectory($from, $to);
+            } else {
+                copy($from, $to);
+            }
+        }
+    }
+
+    private function removeDirectory($directory)
+    {
+        if (!is_dir($directory)) {
+            return;
+        }
+
+        $items = scandir($directory);
+        if ($items === false) {
+            return;
+        }
+
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+
+            $path = $directory . DIRECTORY_SEPARATOR . $item;
+
+            if (is_dir($path)) {
+                $this->removeDirectory($path);
+            } else {
+                @unlink($path);
+            }
+        }
+
+        @rmdir($directory);
     }
 }

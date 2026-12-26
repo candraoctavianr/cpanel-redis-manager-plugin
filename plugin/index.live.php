@@ -1,150 +1,84 @@
 <?php
 
-require_once "/usr/local/cpanel/php/cpanel.php";
-require_once __DIR__ . "/RedisManager.php";
+require_once '/usr/local/cpanel/php/cpanel.php';
+require_once __DIR__ . '/RedisService.php';
 
 $cpanel = new CPANEL();
-$redisManager = new RedisManager($cpanel);
 
 try {
-    $action = filter_input(INPUT_GET, 'action', FILTER_SANITIZE_STRING) ?? 'status';
-    $username = $redisManager->username;
-    $userdetails = $redisManager->userdetails;
+    $redisService = new RedisService($cpanel);
+    $action = trim((string) (filter_input(INPUT_GET, 'action', FILTER_UNSAFE_RAW, FILTER_FLAG_STRIP_LOW | FILTER_FLAG_STRIP_HIGH) ?? ''));
+    if ($action === '') {
+        $action = 'status';
+    }
 
     if ($action === 'start') {
-        $redisManager->startRedis();
-        header("Location: index.live.php");
+        $redisService->startRedis();
+        header('Location: index.live.php');
         exit;
     } elseif ($action === 'stop') {
-        $redisManager->stopRedis();
-        header("Location: index.live.php");
+        $redisService->stopRedis();
+        header('Location: index.live.php');
         exit;
     }
 
-    // Generate Redis status details
     ob_start();
-    $redisManager->checkRedisStatus();
-    $status_output = ob_get_clean();
+    $redisService->checkRedisStatus();
+    $statusOutput = ob_get_clean();
+    $statusInfo = parseRedisStatus($statusOutput);
 
-    $status_info = parseRedisStatus($status_output);
-
-    echo generateHeader($cpanel);
-    echo generateBodyContent($status_info);
+    $header = injectStyles($cpanel->header('Redis'));
+    echo $header;
+    echo renderRedisPage($statusInfo);
     echo $cpanel->footer();
     $cpanel->end();
-} catch (Exception $e) {
-    echo 'Error: ' . htmlspecialchars($e->getMessage());
+} catch (Throwable $e) {
+    echo $cpanel->header('Redis');
+    echo renderErrorMessage($e->getMessage());
+    echo $cpanel->footer();
+    $cpanel->end();
 }
 
-/**
- * Parses the output of the Redis status into an array of details.
- */
-function parseRedisStatus($status_output)
+function renderRedisPage(array $statusInfo): string
 {
-    $status_info = explode(' ', $status_output);
-    $host = "127.0.0.1";
-    $user = "root";
-
-    if (count($status_info) >= 6 && strtolower($status_info[0]) === 'running') {
-        return [
-            'status' => 'Running',
-            'port' => $status_info[1],
-            'password' => $status_info[2],
-            'ip' => $host,
-            'user' => $user,
-            'max_memory' => $status_info[3],
-            'max_databases' => $status_info[4],
-            'eviction_policy' => $status_info[5],
-            'uninitiated' => 'N/A',
-        ];
-    } elseif (!empty($status_info) && strtolower($status_info[0]) === 'uninitiated') {
-        return [
-            'status' => 'Not Running (Never Started)',
-            'port' => 'N/A',
-            'password' => 'N/A',
-            'ip' => $host,
-            'user' => $user,
-            'max_memory' => 'N/A',
-            'max_databases' => 'N/A',
-            'eviction_policy' => 'N/A',
-            'uninitiated' => $status_info[0],
-        ];
-    } else {
-        return [
-            'status' => 'Not Running (Stopped)',
-            'port' => 'N/A',
-            'password' => 'N/A',
-            'ip' => $host,
-            'user' => $user,
-            'max_memory' => 'N/A',
-            'max_databases' => 'N/A',
-            'eviction_policy' => 'N/A',
-            'uninitiated' => 'N/A',
-        ];
-    }
-}
-
-/**
- * Generates the header section with necessary styles.
- */
-function generateHeader($cpanel)
-{
-    return $cpanel->header("Redis Manager");
-}
-
-/**
- * Generates the main body content of the page.
- */
-function generateBodyContent($status_info)
-{
-    $isRunning = $status_info['status'] === 'Running';
+    $isRunning = ($statusInfo['status'] === 'Running');
     $actionValue = $isRunning ? 'stop' : 'start';
     $buttonClass = $isRunning ? 'btn-danger' : 'btn-success';
     $buttonLabel = $isRunning ? 'Stop Redis' : 'Start Redis';
 
     ob_start();
     ?>
-    <style>
-        .description-text {
-            margin: 10px 0 30px 0;
-        }
-        .redis-container {
-            margin: -5px -15px 0 -15px; /* align left/right with header while keeping some breathing room on top */
-        }
-        .redis-container .panel {
-            margin-bottom: 0;
-        }
-        .status-alert {
-            margin-bottom: 25px;
-        }
-    </style>
-    <div class="container-fluid redis-container">
-        <p class="description-text">
-            Control the Redis daemon for this account. Start or stop the service and review the connection parameters when it is running.
+    <div class="container-fluid redis-page-wrapper">
+        <p class="redis-description">
+            Operate Redis for this cPanel account. Launch or stop the in-memory data store and follow the connection guide to integrate it with your applications.
         </p>
+        <?= renderStatusAlert($statusInfo) ?>
         <div class="row">
-            <div class="col-sm-12">
-                <div class="status-alert">
-                    <?= renderStatusAlert($status_info) ?>
-                </div>
-            </div>
-        </div>
-        <div class="row">
-            <div class="col-sm-12">
-                <div class="panel panel-default">
+            <div class="col-md-6">
+                <div class="panel panel-default redis-panel">
                     <div class="panel-heading">
                         <h3 class="panel-title">Redis Service</h3>
                     </div>
                     <div class="panel-body">
-                        <?= generateStatusDetails($status_info) ?>
+                        <?= renderStatusTable($statusInfo) ?>
                     </div>
                     <div class="panel-footer text-right">
-                        <form method="get" class="form-inline" role="form" id="redis-action-form">
-                            <input type="hidden" name="action" value="<?php echo htmlspecialchars($actionValue, ENT_QUOTES, 'UTF-8'); ?>">
-                            <button class="btn <?php echo htmlspecialchars($buttonClass, ENT_QUOTES, 'UTF-8'); ?>" type="submit" id="redis-action-button">
-                                <?php echo htmlspecialchars($buttonLabel, ENT_QUOTES, 'UTF-8'); ?>
+                        <form method="get" class="form-inline" role="form" id="redis-action-form" data-loading-text="Working…">
+                            <input type="hidden" name="action" value="<?= htmlspecialchars($actionValue, ENT_QUOTES, 'UTF-8') ?>">
+                            <button class="btn <?= htmlspecialchars($buttonClass, ENT_QUOTES, 'UTF-8') ?>" type="submit" id="redis-action-button">
+                                <?= htmlspecialchars($buttonLabel, ENT_QUOTES, 'UTF-8') ?>
                             </button>
                         </form>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="panel panel-default redis-panel">
+                    <div class="panel-heading">
+                        <h3 class="panel-title">Connection Guide</h3>
+                    </div>
+                    <div class="panel-body">
+                        <?= renderConnectionGuide($statusInfo) ?>
                     </div>
                 </div>
             </div>
@@ -163,81 +97,19 @@ function generateBodyContent($status_info)
                 if (button) {
                     button.disabled = true;
                     button.classList.add('disabled');
-                    button.innerHTML = 'Processing...';
+                    button.innerHTML = '<span class="glyphicon glyphicon-refresh python-spinner" aria-hidden="true"></span>Working…';
                 }
             });
-        
         })();
     </script>
     <?php
+
     return ob_get_clean();
 }
 
-/**
- * Generates the HTML for redis status based on current status.
- */
-function generateStatusDetails($status_info)
+function renderStatusAlert(array $statusInfo): string
 {
-    $status = $status_info['status'];
-    $statusLabelClass = 'label label-default';
-    $statusDisplay = htmlspecialchars($status, ENT_QUOTES, 'UTF-8');
-    $statusLabelClassEscaped = '';
-
-    if ($status === 'Running') {
-        $statusLabelClass = 'label label-success';
-    } elseif ($status === 'Not Running (Never Started)') {
-        $statusLabelClass = 'label label-warning';
-        $statusDisplay = htmlspecialchars('Not Running', ENT_QUOTES, 'UTF-8');
-    }
-
-    $statusLabelClassEscaped = htmlspecialchars($statusLabelClass, ENT_QUOTES, 'UTF-8');
-
-    if ($status === 'Running') {
-        return renderStatusTable([
-            [
-                'label' => 'Status',
-                'value' => '<span class="' . $statusLabelClassEscaped . '">' . $statusDisplay . '</span>',
-                'raw' => true,
-            ],
-            [
-                'label' => 'IP',
-                'value' => $status_info['ip'],
-            ],
-            [
-                'label' => 'Port',
-                'value' => $status_info['port'],
-            ],
-            [
-                'label' => 'Password',
-                'value' => $status_info['password'],
-            ],
-            [
-                'label' => 'Maximum Memory',
-                'value' => $status_info['max_memory'],
-            ],
-            [
-                'label' => 'Maximum Databases',
-                'value' => $status_info['max_databases'],
-            ],
-            [
-                'label' => 'Eviction Policy',
-                'value' => $status_info['eviction_policy'],
-            ],
-        ]);
-    }
-
-    return renderStatusTable([
-        [
-            'label' => 'Status',
-            'value' => '<span class="' . $statusLabelClassEscaped . '">' . $statusDisplay . '</span>',
-            'raw' => true,
-        ],
-    ]);
-}
-
-function renderStatusAlert($status_info)
-{
-    $status = $status_info['status'];
+    $status = $statusInfo['status'];
 
     if ($status === 'Not Running (Never Started)') {
         return '<div class="alert alert-info" role="alert"><span class="glyphicon glyphicon-info-sign" aria-hidden="true" style="margin-right: 8px;"></span>Redis has not been initialized for this account. Click <strong>Start Redis</strong> to create the configuration and launch the service.</div>';
@@ -254,15 +126,45 @@ function renderStatusAlert($status_info)
     return '';
 }
 
-function renderStatusTable(array $rows)
+function renderStatusTable(array $statusInfo): string
 {
-    $output = '<div class="table-responsive"><table class="table table-striped table-bordered"><tbody>';
+    $status = $statusInfo['status'];
+    $statusLabelClass = 'label label-default';
+    $statusDisplay = htmlspecialchars($status, ENT_QUOTES, 'UTF-8');
+
+    if ($status === 'Running') {
+        $statusLabelClass = 'label label-success';
+    } elseif ($status === 'Not Running (Never Started)') {
+        $statusLabelClass = 'label label-warning';
+        $statusDisplay = htmlspecialchars('Not Running', ENT_QUOTES, 'UTF-8');
+    }
+
+    $statusLabelClassEscaped = htmlspecialchars($statusLabelClass, ENT_QUOTES, 'UTF-8');
+
+    $rows = [
+        [
+            'label' => 'Status',
+            'value' => '<span class="' . $statusLabelClassEscaped . '">' . $statusDisplay . '</span>',
+            'raw' => true,
+        ],
+    ];
+
+    if ($status === 'Running') {
+        $rows[] = ['label' => 'IP', 'value' => $statusInfo['ip']];
+        $rows[] = ['label' => 'Port', 'value' => $statusInfo['port']];
+        $rows[] = ['label' => 'Password', 'value' => $statusInfo['password']];
+        $rows[] = ['label' => 'Maximum Memory', 'value' => $statusInfo['max_memory']];
+        $rows[] = ['label' => 'Maximum Databases', 'value' => $statusInfo['max_databases']];
+        $rows[] = ['label' => 'Eviction Policy', 'value' => $statusInfo['eviction_policy']];
+    }
+
+    $output = '<div class="table-responsive"><table class="table table-striped table-bordered redis-status-table"><tbody>';
 
     foreach ($rows as $row) {
         $label = htmlspecialchars($row['label'], ENT_QUOTES, 'UTF-8');
-        $rawValue = $row['raw'] ?? false;
+        $rawValue = !empty($row['raw']);
         $value = $row['value'];
-        $displayValue = $rawValue ? $value : htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+        $displayValue = $rawValue ? $value : htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
         $output .= '<tr><th scope="row">' . $label . '</th><td>' . $displayValue . '</td></tr>';
     }
 
@@ -271,5 +173,95 @@ function renderStatusTable(array $rows)
     return $output;
 }
 
-?>
+function renderConnectionGuide(array $statusInfo): string
+{
+    if ($statusInfo['status'] !== 'Running') {
+        return '<p>Start Redis to reveal the connection URI, password, and example snippets.</p>';
+    }
 
+    $port = htmlspecialchars($statusInfo['port'], ENT_QUOTES, 'UTF-8');
+    $password = htmlspecialchars($statusInfo['password'], ENT_QUOTES, 'UTF-8');
+
+    ob_start();
+    ?>
+    <p><strong>Command line:</strong></p>
+<pre><code>redis-cli -h 127.0.0.1 -p <?= $port ?> -a <?= $password ?></code></pre>
+    <p><strong>PHP example:</strong></p>
+<pre><code>$redis = new Redis();
+$redis-&gt;connect('127.0.0.1', <?= $port ?>);
+$redis-&gt;auth('<?= $password ?>');</code></pre>
+    <p><strong>.env snippet:</strong></p>
+<pre><code>REDIS_HOST=127.0.0.1
+REDIS_PORT=<?= $port ?>
+REDIS_PASSWORD=<?= $password ?></code></pre>
+    <?php
+    return ob_get_clean();
+}
+
+function renderErrorMessage(string $message): string
+{
+    $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+
+    return '<div class="container-fluid"><div class="alert alert-danger" role="alert"><strong>Redis failed to initialise:</strong> ' . $safeMessage . '</div></div>';
+}
+
+function parseRedisStatus($statusOutput): array
+{
+    $statusInfo = explode(' ', trim($statusOutput));
+    $host = '127.0.0.1';
+    $user = 'root';
+
+    if (count($statusInfo) >= 6 && strtolower($statusInfo[0]) === 'running') {
+        return [
+            'status' => 'Running',
+            'port' => $statusInfo[1],
+            'password' => $statusInfo[2],
+            'ip' => $host,
+            'user' => $user,
+            'max_memory' => $statusInfo[3],
+            'max_databases' => $statusInfo[4],
+            'eviction_policy' => $statusInfo[5],
+        ];
+    }
+
+    if (!empty($statusInfo) && strtolower($statusInfo[0]) === 'uninitiated') {
+        return [
+            'status' => 'Not Running (Never Started)',
+            'port' => 'N/A',
+            'password' => 'N/A',
+            'ip' => $host,
+            'user' => $user,
+            'max_memory' => 'N/A',
+            'max_databases' => 'N/A',
+            'eviction_policy' => 'N/A',
+        ];
+    }
+
+    return [
+        'status' => 'Not Running (Stopped)',
+        'port' => 'N/A',
+        'password' => 'N/A',
+        'ip' => $host,
+        'user' => $user,
+        'max_memory' => 'N/A',
+        'max_databases' => 'N/A',
+        'eviction_policy' => 'N/A',
+    ];
+}
+
+function injectStyles(string $headerHtml): string
+{
+    $styles = <<<'HTML'
+<style>
+    .redis-page-wrapper { margin: -5px -15px 0 -15px; }
+    .redis-description { margin: 10px 0 30px 0; }
+    .redis-panel + .redis-panel { margin-top: 20px; }
+    .redis-panel .panel-body pre { margin-top: 10px; }
+    .redis-status-table th { width: 35%; }
+    .python-spinner { margin-right: 6px; animation: python-spin 1s linear infinite; display: inline-block; }
+    @keyframes python-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+</style>
+HTML;
+
+    return str_replace('</head>', $styles . '</head>', $headerHtml);
+}
