@@ -119,4 +119,4 @@ Found something else? [Open an issue](https://github.com/candraoctavianr/cpanel-
 
 ## License
 
-[Apache License 2.0](LICENSE). Redis is a trademark of Redis Ltd. cPanel and WHM are trademarks of WebPros International. This plugin is not made or endorsed by them.
+[Apache License 2.0](LICENSE). The font Instrument Sans has its own license, the [SIL Open Font License](licenses/InstrumentSans-OFL.txt). Redis is a trademark of Redis Ltd. cPanel and WHM are trademarks of WebPros International. This plugin is not made or endorsed by them.

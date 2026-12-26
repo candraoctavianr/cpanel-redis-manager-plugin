@@ -59,7 +59,7 @@ fi
 
 echo "Installing Redis Manager for cPanel $(head -1 VERSION)"
 install -d -m 0755 "$THEME/redis"
-install -m 0644 src/jupiter/index.live.php src/jupiter/RedisService.php "$THEME/redis/"
+install -m 0644 src/jupiter/index.live.php src/jupiter/RedisService.php src/jupiter/instrument-sans.woff2 "$THEME/redis/"
 rm -f "$THEME/redis/install.json" "$THEME/redis/redis_icon.svg"
 rm -rf /usr/local/cpanel/base/frontend/jupiter/redis_plugin
 "$CP/scripts/install_plugin" --theme jupiter "$work/plugin.tar.gz" > "$work/log" 2>&1 || { cat "$work/log" >&2; stop "cPanel did not accept the plugin"; }

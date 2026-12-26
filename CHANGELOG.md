@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 (26 December 2026)
+
+- Improve the page layout
+- Use the full width of cPanel
+
 ## 2.0.0 (26 December 2026)
 
 - Redis listens on a private socket by default. A port with a password is still there for apps that need it. Redis that was already running keeps its port and password.
