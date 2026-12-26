@@ -36,7 +36,8 @@ tar -czf "$work/plugin.tar.gz" -C src/plugin install.json redis_icon.svg
 if [ "$mode" = remove ]; then
     "$CP/scripts/uninstall_plugin" --theme jupiter "$work/plugin.tar.gz" > /dev/null 2>&1 || echo "cPanel had no such plugin registered"
     # cPanel can leave these two behind, and the menu would still show the icon.
-    rm -f "$THEME/dynamicui/dynamicui_redis.conf" "$THEME/assets/application_icons/redis_icon.svg"
+    rm -f "$THEME/dynamicui/dynamicui_redis.conf"
+    ! cmp -s "$THEME/assets/application_icons/redis.svg" src/plugin/redis_icon.svg || rm -f "$THEME/assets/application_icons/redis.svg"
     rm -f "$CRON" "$CONFIG" "$COMMAND" /var/log/redis-manager-plugin.log
     rm -rf /usr/local/cpanel/base/frontend/jupiter/redis /usr/local/cpanel/base/frontend/jupiter/redis_plugin
     cd /
